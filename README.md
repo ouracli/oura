@@ -349,6 +349,13 @@ every entry in the endpoint registry as a tool (`oura_sleep`,
 `oura_heartrate`, `oura_workouts`, ...), plus `oura_auth_status`. See
 [docs/MCP.md](docs/MCP.md) for the full tool list and argument reference.
 
+It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io)
+as `io.github.ouracli/oura`, and each release carries an MCP bundle
+(`oura_X.Y.Z.mcpb`) for clients that install bundles, such as Claude Desktop
+(Settings, Extensions, "Install extension"). The bundle contains its own copy
+of `oura` and does not put it on your `PATH`; install `oura` as well and run
+`oura auth login` once, because logging in needs a terminal and a browser.
+
 Register it with the Claude Code CLI:
 
 ```sh

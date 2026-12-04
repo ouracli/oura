@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ouracli/oura",
+  "title": "Oura Ring (oura CLI)",
+  "description": "Read Oura Ring data: sleep, readiness, activity, heart rate, stress, SpO2 and workouts.",
+  "version": "0.0.0",
+  "websiteUrl": "https://ouracli.com/",
+  "repository": {
+    "url": "https://github.com/ouracli/oura",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/ouracli/oura/releases/download/v0.0.0/oura_0.0.0.mcpb",
+      "version": "0.0.0",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

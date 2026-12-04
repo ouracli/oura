@@ -30,8 +30,22 @@ builds:
       - goos: windows
         goarch: arm64
 
+# One universal darwin binary for the MCP bundle (an MCPB manifest picks a
+# command per OS, not per CPU). Its post hook is the first point where every
+# binary exists, so the bundle is packed there. `replace: false` and the
+# archive `ids` filter keep the per-arch archives and the formula unchanged.
+universal_binaries:
+  - id: oura-universal
+    ids: [oura]
+    replace: false
+    name_template: oura
+    hooks:
+      post:
+        - cmd: bash scripts/build-mcpb.sh {{ .Version }}
+
 archives:
-  - formats: [tar.gz]
+  - ids: [oura]
+    formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
@@ -42,6 +56,8 @@ archives:
 
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: ./dist/*.mcpb
 
 changelog:
   sort: asc
@@ -75,3 +91,5 @@ release:
     name: oura
   draft: false
   prerelease: auto
+  extra_files:
+    - glob: ./dist/*.mcpb

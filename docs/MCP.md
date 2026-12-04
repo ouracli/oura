@@ -24,6 +24,31 @@ oura mcp serve --sandbox   # fake data, no credentials needed
 stdout is owned entirely by the MCP transport once `serve` starts; human
 progress (e.g. the startup banner) goes to stderr.
 
+
+## MCP Registry and the bundle
+
+It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io)
+as `io.github.ouracli/oura`, and each release carries an MCP bundle
+(`oura_X.Y.Z.mcpb`) for clients that install bundles, such as Claude Desktop
+(Settings, Extensions, "Install extension"). The bundle contains its own copy
+of `oura` and does not put it on your `PATH`; install `oura` as well and run
+`oura auth login` once, because logging in needs a terminal and a browser.
+
+How it is built and published:
+
+- `scripts/build-mcpb.sh` packs `oura_X.Y.Z.mcpb` during the GoReleaser run
+  (the `universal_binaries` post hook). It holds a universal macOS binary, a
+  Windows amd64 binary, and Linux amd64 and arm64 binaries behind
+  `mcpb/launch-linux.sh`, because a bundle manifest can pick a command per
+  operating system but not per CPU.
+- `mcpb/manifest.json` lists the tools; a test fails if that list and the
+  server's disagree. It and `server.json` are committed with version `0.0.0`;
+  the release fills in the version, download URL and SHA-256
+  (`scripts/mcp-server-json.sh`).
+- `.github/workflows/publish-mcp.yml` publishes to the registry with GitHub
+  OIDC, so no token is stored. `release.yml` calls it after GoReleaser; it can
+  also be run by hand: `gh workflow run publish-mcp.yml -f tag=vX.Y.Z`.
+
 ## Result and error shape
 
 Every tool returns a single `text` content block. On success it's the raw
