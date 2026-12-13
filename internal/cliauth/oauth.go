@@ -34,6 +34,15 @@ const (
 // not affected by a caller's API timeout choices.
 var oauthHTTP = &http.Client{Timeout: 30 * time.Second}
 
+// preflightHTTP probes the authorize endpoint without following redirects:
+// a redirect (to Oura's login page) is the success signal.
+var preflightHTTP = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 // tokenResponse is the JSON body from the token endpoint for both the
 // authorization_code and refresh_token grants.
 type tokenResponse struct {
@@ -159,13 +168,7 @@ func preflightAuthorize(ctx context.Context, authURL, clientID, redirectURI stri
 	if err != nil {
 		return err
 	}
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
+	resp, err := preflightHTTP.Do(req)
 	if err != nil {
 		// Preflight is advisory: on network trouble let the real flow surface
 		// the error rather than blocking login on the probe.
