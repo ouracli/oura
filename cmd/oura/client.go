@@ -11,11 +11,6 @@ import (
 	"github.com/ouracli/oura/internal/ouraapi"
 )
 
-// refreshWindow is how far before expiry an OAuth access token is proactively
-// refreshed, so a token that is technically valid but about to lapse mid-call
-// is renewed first.
-const refreshWindow = 2 * time.Minute
-
 // apiClient builds the ouraapi.Client for a data command, resolving
 // credentials in precedence order: --sandbox short-circuits to the
 // credential-free sandbox; otherwise the explicit --token flag wins, then the
@@ -34,25 +29,21 @@ func apiClient(ctx context.Context) (*ouraapi.Client, error) {
 		return ouraapi.New(t, timeout), nil
 	}
 
-	store := cliauth.Open(cliauth.ConfigDir())
-	creds, err := store.Load()
+	// LoadFresh refreshes (rotation-safe, serialized process-wide) when the
+	// OAuth access token is expired or near expiry.
+	creds, err := cliauth.LoadFresh(ctx, cliauth.Open(cliauth.ConfigDir()))
 	if err != nil {
 		if errors.Is(err, cliauth.ErrNotFound) {
 			return nil, envelope.New(envelope.KindAuth, "no_credentials",
 				"no Oura credentials are configured",
 				"run 'oura auth login', set OURA_TOKEN, or use --sandbox for fake data")
 		}
+		if _, ok := errors.AsType[*cliauth.RefreshError](err); ok {
+			return nil, envelope.New(envelope.KindAuth, "refresh_failed",
+				err.Error(), "run 'oura auth login' to re-authorize")
+		}
 		return nil, envelope.New(envelope.KindConfig, "credential_load",
 			err.Error(), "run 'oura doctor'")
-	}
-
-	if creds.Method == cliauth.MethodOAuth && needsRefresh(creds) {
-		refreshed, rerr := cliauth.Refresh(ctx, store, creds)
-		if rerr != nil {
-			return nil, envelope.New(envelope.KindAuth, "refresh_failed",
-				rerr.Error(), "run 'oura auth login' to re-authorize")
-		}
-		creds = refreshed
 	}
 
 	if creds.AccessToken == "" {
@@ -61,16 +52,6 @@ func apiClient(ctx context.Context) (*ouraapi.Client, error) {
 			"run 'oura auth login', set OURA_TOKEN, or use --sandbox for fake data")
 	}
 	return ouraapi.New(creds.AccessToken, timeout), nil
-}
-
-// needsRefresh reports whether an OAuth credential should be refreshed before
-// use: it has a rotation-capable refresh token and is expired or within the
-// refresh window of expiry.
-func needsRefresh(c cliauth.Credentials) bool {
-	if c.RefreshToken == "" || c.Expiry.IsZero() {
-		return false
-	}
-	return time.Now().Add(refreshWindow).After(c.Expiry)
 }
 
 // storedAuthSummary reports whether the tool currently has usable credentials
