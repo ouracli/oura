@@ -168,3 +168,120 @@ func loadPending(dir string) (PendingAuth, error) {
 func deletePending(dir string) {
 	_ = os.Remove(filepath.Join(dir, pendingFile))
 }
+
+// Errors CompleteOAuth reports; callers map them to error envelopes.
+var (
+	ErrPendingExpired = errors.New("the pending authorization has expired")
+	ErrStateMismatch  = errors.New("the URL's state does not match the pending authorization (it is from a different or older attempt)")
+	ErrAppChanged     = errors.New("the Oura app credentials changed since the authorization began")
+)
+
+// AuthorizationDeniedError reports that Oura redirected back with an error=
+// parameter instead of a code; Code "access_denied" means the user declined.
+type AuthorizationDeniedError struct{ Code, Description string }
+
+func (e *AuthorizationDeniedError) Error() string {
+	msg := "authorization denied by Oura: " + e.Code
+	if e.Description != "" {
+		msg += " (" + e.Description + ")"
+	}
+	return msg
+}
+
+// InvalidRedirectURLError reports pasted text that is not a usable redirect
+// URL (unparseable, or no code and no error parameter).
+type InvalidRedirectURLError struct{ Reason string }
+
+func (e *InvalidRedirectURLError) Error() string { return "invalid redirect URL: " + e.Reason }
+
+// TokenExchangeError reports that the code could not be exchanged for tokens.
+type TokenExchangeError struct{ Err error }
+
+func (e *TokenExchangeError) Error() string {
+	return "exchanging the authorization code: " + e.Err.Error()
+}
+func (e *TokenExchangeError) Unwrap() error { return e.Err }
+
+// CompleteOAuth finishes a paste-back authorization begun by BeginOAuth in
+// dir. pasted is the full address the user's browser landed on, e.g.
+// http://localhost:8989/callback?code=...&state=... (surrounding whitespace,
+// quotes and angle brackets are tolerated). The state is checked before
+// anything else in the URL is trusted, the code is exchanged with the same
+// redirect URI, and the resulting Credentials (including app's client ID and
+// secret, so later refreshes need no env vars) are saved to store. The
+// pending record is removed on success, denial and expiry; it survives a
+// mismatched or malformed paste so the user can retry with the right URL.
+func CompleteOAuth(ctx context.Context, dir string, store Store, app AppCredentials, pasted string) (Credentials, error) {
+	var creds Credentials
+	q, err := parseRedirectURL(pasted)
+	if err != nil {
+		return creds, err
+	}
+	p, err := loadPending(dir)
+	if err != nil {
+		return creds, err
+	}
+	if !timeNow().Before(p.ExpiresAt) {
+		deletePending(dir)
+		return creds, ErrPendingExpired
+	}
+	if q.Get("state") != p.State {
+		return creds, ErrStateMismatch
+	}
+	if e := q.Get("error"); e != "" {
+		deletePending(dir)
+		return creds, &AuthorizationDeniedError{Code: e, Description: q.Get("error_description")}
+	}
+	if app.ClientID != p.ClientID {
+		deletePending(dir)
+		return creds, ErrAppChanged
+	}
+
+	tok, err := exchangeToken(ctx, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {q.Get("code")}, // non-empty: parseRedirectURL checked
+		"redirect_uri":  {p.RedirectURI},
+		"client_id":     {app.ClientID},
+		"client_secret": {app.ClientSecret},
+	})
+	if err != nil {
+		return creds, &TokenExchangeError{Err: err}
+	}
+	granted := p.Scopes
+	if s := q.Get("scope"); s != "" {
+		granted = strings.Fields(s)
+	}
+	now := time.Now()
+	creds = Credentials{
+		Method:       MethodOAuth,
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		Expiry:       now.Add(time.Duration(tok.ExpiresIn) * time.Second),
+		Scopes:       granted,
+		ClientID:     app.ClientID,
+		ClientSecret: app.ClientSecret,
+		SavedAt:      now,
+	}
+	if err := store.Save(creds); err != nil {
+		return creds, fmt.Errorf("authorized, but could not save the credentials: %w", err)
+	}
+	deletePending(dir)
+	return creds, nil
+}
+
+// parseRedirectURL extracts the query of a pasted redirect URL.
+func parseRedirectURL(pasted string) (url.Values, error) {
+	s := strings.Trim(strings.TrimSpace(pasted), "\"'`<> \t\r\n")
+	if s == "" {
+		return nil, &InvalidRedirectURLError{Reason: "it is empty"}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, &InvalidRedirectURLError{Reason: err.Error()}
+	}
+	q := u.Query()
+	if q.Get("code") == "" && q.Get("error") == "" {
+		return nil, &InvalidRedirectURLError{Reason: "it carries neither a code nor an error parameter"}
+	}
+	return q, nil
+}
