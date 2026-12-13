@@ -222,3 +222,50 @@ func TestBeginOAuthFailsEarlyOnUnregisteredRedirectURI(t *testing.T) {
 		t.Errorf("a rejected begin left a pending record behind (loadPending err = %v)", err)
 	}
 }
+
+func TestResumeOAuthReusesALivePendingRecord(t *testing.T) {
+	withPreflight(t, http.StatusFound)
+	dir := t.TempDir()
+	// Begun with chosen scopes: resuming hands out that same link, scopes and all.
+	authURL, p, err := BeginOAuth(context.Background(), dir, "client-abc", []string{"daily"}, DefaultRedirectURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gotP, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI)
+	if !ok || got != authURL || gotP.State != p.State {
+		t.Fatalf("ResumeOAuth = %q, %v, %v; want the begun %q", got, gotP.State, ok, authURL)
+	}
+
+	// Still reused with a minute left: replacing it would break the link the
+	// user may be approving right now.
+	orig := timeNow
+	t.Cleanup(func() { timeNow = orig })
+	timeNow = func() time.Time { return p.ExpiresAt.Add(-time.Minute) }
+	if got, _, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI); !ok || got != authURL {
+		t.Errorf("did not reuse a record with a minute left: %q, %v", got, ok)
+	}
+}
+
+func TestResumeOAuthRefusesARecordThatDoesNotMatchOrHasExpired(t *testing.T) {
+	withPreflight(t, http.StatusFound)
+	dir := t.TempDir()
+	if _, _, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI); ok {
+		t.Fatal("resumed with no pending record")
+	}
+	_, p, err := BeginOAuth(context.Background(), dir, "client-abc", nil, DefaultRedirectURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := ResumeOAuth(dir, "client-other", DefaultRedirectURI); ok {
+		t.Error("resumed a record begun for another app")
+	}
+	if _, _, ok := ResumeOAuth(dir, "client-abc", "http://localhost:9999/callback"); ok {
+		t.Error("resumed a record begun for another redirect URI")
+	}
+	orig := timeNow
+	t.Cleanup(func() { timeNow = orig })
+	timeNow = func() time.Time { return p.ExpiresAt }
+	if _, _, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI); ok {
+		t.Error("resumed an expired record")
+	}
+}

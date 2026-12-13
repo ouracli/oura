@@ -110,13 +110,32 @@ flow:
 | `app_credentials_changed` | `config` | the client ID changed between begin and complete |
 | `oauth_failed` | `auth` | Oura refused the code (single-use, expires within minutes) or the client secret |
 
+**Offered without asking.** The agent does not have to know about step 1.
+When the app credentials are configured, a data tool called without a usable
+login (`no_credentials` or `refresh_failed`) answers with the same login
+`oura_auth_begin` would return, under a `login` key next to the error, so the
+first failed call already carries the link to show the user:
+
+```json
+{"error":{"kind":"auth","code":2,"reason":"no_credentials","message":"...","hint":"the user is not logged in to Oura: show them login.authorize_url and follow login.instructions ..."},
+ "login":{"authorize_url":"https://cloud.ouraring.com/oauth/authorize?...","redirect_uri":"http://localhost:8989/callback","expires_at":"...","instructions":"..."}}
+```
+
+A data tool never replaces a login in flight: while a pending login for
+the same app has not expired, its link is handed out again, whatever scopes
+it asked for, so tools called together get the same link and a login begun
+with `oura_auth_begin` keeps working while the user approves it. Without app credentials, or if the link
+cannot be made (for example the redirect URI is not registered), the error
+carries only the hint pointing at `oura_auth_begin`.
+
 **Security notes.** The client secret only ever comes from the server's
 environment or its encrypted store. The authorization code does pass
 through the agent, but it is single-use, expires within minutes, and cannot
 be exchanged without the client secret. The `state` is 32 random bytes,
 saved only on the server (`oauth-pending.json` in the config dir, mode
 `0600`, no secrets), and checked before anything else in the pasted address
-is trusted; a new `oura_auth_begin` replaces the previous attempt.
+is trusted; a new `oura_auth_begin` replaces the previous attempt (a link
+offered with a data tool's error reuses a pending one instead, see above).
 
 The same flow exists on the CLI as `oura auth begin` and
 `oura auth complete <redirect-url>` (or `-` to read the address from stdin).
@@ -132,6 +151,9 @@ result so a model sees the failure and can self-correct:
 ```json
 {"content":[{"type":"text","text":"{\"error\":{\"kind\":\"auth\",\"code\":2,\"reason\":\"no_credentials\",\"message\":\"no Oura credentials are configured\",\"hint\":\"call oura_auth_begin to log in from this chat (needs OURA_CLIENT_ID and OURA_CLIENT_SECRET set in the MCP host's settings for this server), or run 'oura auth login' in a terminal on the server's machine; set OURA_TOKEN, or use --sandbox for fake data\"}}"}],"isError":true}
 ```
+
+That is the shape without app credentials; with them, a `login` object
+rides next to `error`, as described under the paste-back login.
 
 See `AGENTS.md` / `README.md` for the full `.error.kind` → exit-code →
 reaction table; it applies identically here.

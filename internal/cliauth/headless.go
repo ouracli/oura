@@ -150,6 +150,20 @@ func BeginOAuth(ctx context.Context, dir, clientID string, scopes []string, redi
 	return authURL, p, nil
 }
 
+// ResumeOAuth returns the authorize URL of the saved pending authorization if
+// it was begun for this app and redirect URI and has not expired, whatever
+// scopes it asked for. Callers that hand out a login link unprompted use it
+// so that they share the link already in flight, including one begun on
+// purpose with chosen scopes, instead of replacing it: a replaced link fails
+// with a state mismatch when the user, mid-approval, pastes its address back.
+func ResumeOAuth(dir, clientID, redirectURI string) (string, PendingAuth, bool) {
+	p, err := loadPending(dir)
+	if err != nil || p.ClientID != clientID || p.RedirectURI != redirectURI || !timeNow().Before(p.ExpiresAt) {
+		return "", PendingAuth{}, false
+	}
+	return buildAuthorizeURL(p.ClientID, p.RedirectURI, p.State, p.Scopes), p, true
+}
+
 func loadPending(dir string) (PendingAuth, error) {
 	var p PendingAuth
 	b, err := os.ReadFile(filepath.Join(dir, pendingFile))
