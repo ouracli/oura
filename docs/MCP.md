@@ -121,9 +121,10 @@ first failed call already carries the link to show the user:
  "login":{"authorize_url":"https://cloud.ouraring.com/oauth/authorize?...","redirect_uri":"http://localhost:8989/callback","expires_at":"...","instructions":"..."}}
 ```
 
-Tools called together get the same link: while a pending login for the
-same app has more than five minutes left, its link is handed out again
-instead of a new one replacing it. Without app credentials, or if the link
+A data tool never replaces a login in flight: while a pending login for
+the same app has not expired, its link is handed out again, whatever scopes
+it asked for, so tools called together get the same link and a login begun
+with `oura_auth_begin` keeps working while the user approves it. Without app credentials, or if the link
 cannot be made (for example the redirect URI is not registered), the error
 carries only the hint pointing at `oura_auth_begin`.
 

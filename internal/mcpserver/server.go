@@ -254,7 +254,7 @@ func resolveClient(ctx context.Context, makeClient func(ctx context.Context) (*o
 		env := envelope.From(err)
 		switch env.Reason {
 		case "no_credentials", "refresh_failed":
-			if login, err := authflow.BeginOrResume(ctx, authflow.MCP, nil); err == nil {
+			if login, err := authflow.BeginOrResume(ctx, authflow.MCP); err == nil {
 				return nil, loginRequired(env, login)
 			}
 			env = envelope.New(env.Kind, env.Reason, env.Message, loginHint)

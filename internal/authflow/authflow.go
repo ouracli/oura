@@ -55,16 +55,14 @@ type BeginResult struct {
 // BeginOrResume see each other's pending record instead of racing to replace it.
 var beginMu sync.Mutex
 
-// resumeMinLeft is how long a pending login must still be valid for
-// BeginOrResume to hand its link out again rather than start a new one.
-const resumeMinLeft = 5 * time.Minute
-
-// BeginOrResume is Begin, except that it returns the link of a pending login
-// for the same app and scopes that is still valid for a few minutes. It is
-// for links offered unprompted, such as with a data tool's not-logged-in
-// error: an agent calling several tools at once must get one working link,
-// where a fresh begin per call would leave only the last one valid.
-func BeginOrResume(ctx context.Context, s Surface, scopes []string) (BeginResult, error) {
+// BeginOrResume returns the link of the pending login for this app if one has
+// not expired, whatever scopes it asked for, and otherwise begins one for all
+// scopes. It is for links offered unprompted, such as with a data tool's
+// not-logged-in error, and never replaces a live login: an agent calling
+// several tools at once must get one working link, and a login the agent
+// began itself (perhaps with chosen scopes) must keep working while the user
+// approves it.
+func BeginOrResume(ctx context.Context, s Surface) (BeginResult, error) {
 	beginMu.Lock()
 	defer beginMu.Unlock()
 	redirectURI, err := redirectURI()
@@ -75,10 +73,10 @@ func BeginOrResume(ctx context.Context, s Surface, scopes []string) (BeginResult
 	if err != nil {
 		return BeginResult{}, err
 	}
-	if authURL, p, ok := cliauth.ResumeOAuth(cliauth.ConfigDir(), app.ClientID, redirectURI, scopes, resumeMinLeft); ok {
+	if authURL, p, ok := cliauth.ResumeOAuth(cliauth.ConfigDir(), app.ClientID, redirectURI); ok {
 		return beginResult(s, authURL, redirectURI, p), nil
 	}
-	return beginLocked(ctx, s, scopes)
+	return beginLocked(ctx, s, nil)
 }
 
 // Begin starts a paste-back authorization and returns the URL for the user

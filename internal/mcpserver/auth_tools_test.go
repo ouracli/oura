@@ -241,16 +241,23 @@ func TestDataToolsOfferALoginLinkWhenTheyCan(t *testing.T) {
 				links <- "call failed"
 				return
 			}
+			// Not textOf: t.Fatalf must not be called off the test's goroutine.
+			var text string
+			if len(res.Content) == 1 {
+				if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+					text = tc.Text
+				}
+			}
 			var out struct {
 				Error map[string]any `json:"error"`
 				Login map[string]any `json:"login"`
 			}
-			_ = json.Unmarshal([]byte(textOf(t, res)), &out)
+			_ = json.Unmarshal([]byte(text), &out)
 			hint, _ := out.Error["hint"].(string)
 			link, _ := out.Login["authorize_url"].(string)
 			if out.Error["reason"] != "no_credentials" || !strings.Contains(hint, "login.authorize_url") ||
-				!strings.Contains(hint, "oura_auth_complete") || strings.Contains(textOf(t, res), "secret-xyz") {
-				links <- "bad result: " + textOf(t, res)
+				!strings.Contains(hint, "oura_auth_complete") || strings.Contains(text, "secret-xyz") {
+				links <- "bad result: " + text
 				return
 			}
 			links <- link
@@ -271,6 +278,35 @@ func TestDataToolsOfferALoginLinkWhenTheyCan(t *testing.T) {
 	landed := u.Query().Get("redirect_uri") + "?" + url.Values{"code": {"c"}, "state": {u.Query().Get("state")}}.Encode()
 	if res := call(t, cs, "oura_auth_complete", map[string]any{"redirect_url": landed}); res.IsError {
 		t.Fatalf("completing the offered link failed: %s", textOf(t, res))
+	}
+}
+
+// TestDataToolsKeepALoginTheAgentBegan: a data tool called while a login
+// begun with oura_auth_begin is pending (here with chosen scopes) hands out
+// that login's link rather than replacing it, so the user can still finish
+// the one they are approving.
+func TestDataToolsKeepALoginTheAgentBegan(t *testing.T) {
+	oauthtest.Start(t)
+	headlessEnv(t, "client-abc", "secret-xyz")
+	cs := sessionWith(t, BuildInfo{Version: "1.2.3"}, false, func(context.Context) (*ouraapi.Client, error) {
+		return nil, envelope.New(envelope.KindAuth, "no_credentials", "not logged in", "")
+	})
+	begun := decode(t, call(t, cs, "oura_auth_begin", map[string]any{"scopes": "daily"}))
+	link, _ := begun["authorize_url"].(string)
+
+	offered, _ := decode(t, call(t, cs, "oura_sleep", nil))["login"].(map[string]any)
+	if offered["authorize_url"] != link {
+		t.Errorf("data tool offered %v, want the pending %s", offered["authorize_url"], link)
+	}
+
+	u, _ := url.Parse(link)
+	landed := u.Query().Get("redirect_uri") + "?" + url.Values{"code": {"c"}, "state": {u.Query().Get("state")}}.Encode()
+	res := call(t, cs, "oura_auth_complete", map[string]any{"redirect_url": landed})
+	if res.IsError {
+		t.Fatalf("completing the begun link after a data tool call failed: %s", textOf(t, res))
+	}
+	if got, _ := decode(t, res)["scopes"].([]any); len(got) != 1 || got[0] != "daily" {
+		t.Errorf("scopes = %v, want the begun [daily]", got)
 	}
 }
 
