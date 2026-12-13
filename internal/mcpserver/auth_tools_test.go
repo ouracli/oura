@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -205,6 +206,7 @@ func TestAuthStatusPointsAtAuthBeginWhenUnauthenticated(t *testing.T) {
 func TestDataToolsCredentialHintsPointAtAuthBegin(t *testing.T) {
 	for _, reason := range []string{"no_credentials", "refresh_failed"} {
 		t.Run(reason, func(t *testing.T) {
+			headlessEnv(t, "", "") // no app credentials, so no link can be offered
 			cs := sessionWith(t, BuildInfo{Version: "1.2.3"}, false, func(context.Context) (*ouraapi.Client, error) {
 				return nil, envelope.New(envelope.KindAuth, reason, "boom", "run 'oura auth login'")
 			})
@@ -216,5 +218,76 @@ func TestDataToolsCredentialHintsPointAtAuthBegin(t *testing.T) {
 				t.Errorf("hint %q does not mention oura_auth_begin", hint)
 			}
 		})
+	}
+}
+
+// TestDataToolsOfferALoginLinkWhenTheyCan: when the app credentials are set,
+// a data tool with no login answers with the authorize link itself, so the
+// agent can show it at once instead of first having to call oura_auth_begin.
+// Calls made together share one link: each fresh begin would invalidate the
+// link an earlier call handed out.
+func TestDataToolsOfferALoginLinkWhenTheyCan(t *testing.T) {
+	oauthtest.Start(t)
+	headlessEnv(t, "client-abc", "secret-xyz")
+	cs := sessionWith(t, BuildInfo{Version: "1.2.3"}, false, func(context.Context) (*ouraapi.Client, error) {
+		return nil, envelope.New(envelope.KindAuth, "no_credentials", "not logged in", "run 'oura auth login'")
+	})
+
+	links := make(chan string, 3)
+	for _, tool := range []string{"oura_sleep", "oura_readiness", "oura_profile"} {
+		go func() {
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool})
+			if err != nil || !res.IsError {
+				links <- "call failed"
+				return
+			}
+			var out struct {
+				Error map[string]any `json:"error"`
+				Login map[string]any `json:"login"`
+			}
+			_ = json.Unmarshal([]byte(textOf(t, res)), &out)
+			hint, _ := out.Error["hint"].(string)
+			link, _ := out.Login["authorize_url"].(string)
+			if out.Error["reason"] != "no_credentials" || !strings.Contains(hint, "login.authorize_url") ||
+				!strings.Contains(hint, "oura_auth_complete") || strings.Contains(textOf(t, res), "secret-xyz") {
+				links <- "bad result: " + textOf(t, res)
+				return
+			}
+			links <- link
+		}()
+	}
+	first := <-links
+	if !strings.HasPrefix(first, "https://cloud.ouraring.com/oauth/authorize?") {
+		t.Fatalf("no login link: %s", first)
+	}
+	for range 2 {
+		if got := <-links; got != first {
+			t.Errorf("calls made together got different links:\n%s\n%s", first, got)
+		}
+	}
+
+	// The shared link is the pending one, so completing it logs in.
+	u, _ := url.Parse(first)
+	landed := u.Query().Get("redirect_uri") + "?" + url.Values{"code": {"c"}, "state": {u.Query().Get("state")}}.Encode()
+	if res := call(t, cs, "oura_auth_complete", map[string]any{"redirect_url": landed}); res.IsError {
+		t.Fatalf("completing the offered link failed: %s", textOf(t, res))
+	}
+}
+
+// TestDataToolsFallBackToTheHintWhenNoLinkCanBeMade: an unregistered redirect
+// URI makes begin fail; the data tool still answers with the usual hint.
+func TestDataToolsFallBackToTheHintWhenNoLinkCanBeMade(t *testing.T) {
+	fake := oauthtest.Start(t)
+	fake.SetPreflightStatus(http.StatusBadRequest)
+	headlessEnv(t, "client-abc", "secret-xyz")
+	cs := sessionWith(t, BuildInfo{Version: "1.2.3"}, false, func(context.Context) (*ouraapi.Client, error) {
+		return nil, envelope.New(envelope.KindAuth, "no_credentials", "not logged in", "")
+	})
+	res := call(t, cs, "oura_sleep", nil)
+	if strings.Contains(textOf(t, res), `"login"`) {
+		t.Errorf("offered a login link although begin failed: %s", textOf(t, res))
+	}
+	if hint, _ := errorOf(t, res)["hint"].(string); !strings.Contains(hint, "oura_auth_begin") {
+		t.Errorf("hint %q does not mention oura_auth_begin", hint)
 	}
 }

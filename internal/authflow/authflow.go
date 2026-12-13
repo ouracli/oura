@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -50,9 +51,45 @@ type BeginResult struct {
 	Instructions string `json:"instructions"`
 }
 
+// beginMu serializes begins within the process, so concurrent callers of
+// BeginOrResume see each other's pending record instead of racing to replace it.
+var beginMu sync.Mutex
+
+// resumeMinLeft is how long a pending login must still be valid for
+// BeginOrResume to hand its link out again rather than start a new one.
+const resumeMinLeft = 5 * time.Minute
+
+// BeginOrResume is Begin, except that it returns the link of a pending login
+// for the same app and scopes that is still valid for a few minutes. It is
+// for links offered unprompted, such as with a data tool's not-logged-in
+// error: an agent calling several tools at once must get one working link,
+// where a fresh begin per call would leave only the last one valid.
+func BeginOrResume(ctx context.Context, s Surface, scopes []string) (BeginResult, error) {
+	beginMu.Lock()
+	defer beginMu.Unlock()
+	redirectURI, err := redirectURI()
+	if err != nil {
+		return BeginResult{}, err
+	}
+	app, err := appCredentials(s, redirectURI)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	if authURL, p, ok := cliauth.ResumeOAuth(cliauth.ConfigDir(), app.ClientID, redirectURI, scopes, resumeMinLeft); ok {
+		return beginResult(s, authURL, redirectURI, p), nil
+	}
+	return beginLocked(ctx, s, scopes)
+}
+
 // Begin starts a paste-back authorization and returns the URL for the user
 // to open. Failures are *envelope.Error values.
 func Begin(ctx context.Context, s Surface, scopes []string) (BeginResult, error) {
+	beginMu.Lock()
+	defer beginMu.Unlock()
+	return beginLocked(ctx, s, scopes)
+}
+
+func beginLocked(ctx context.Context, s Surface, scopes []string) (BeginResult, error) {
 	dir := cliauth.ConfigDir()
 	redirectURI, err := redirectURI()
 	if err != nil {
@@ -73,6 +110,10 @@ func Begin(ctx context.Context, s Surface, scopes []string) (BeginResult, error)
 		return BeginResult{}, envelope.New(envelope.KindConfig, "pending_save", err.Error(),
 			"the config directory must be writable; run 'oura doctor'")
 	}
+	return beginResult(s, authURL, redirectURI, p), nil
+}
+
+func beginResult(s Surface, authURL, redirectURI string, p cliauth.PendingAuth) BeginResult {
 	expires := p.ExpiresAt.UTC().Format(time.RFC3339)
 	return BeginResult{
 		AuthorizeURL: authURL,
@@ -83,7 +124,7 @@ func Begin(ctx context.Context, s Surface, scopes []string) (BeginResult, error)
 			"to load, which is expected (nothing is listening there). Ask the user to copy the full address from "+
 			"the browser's address bar and give it to you, then %s. The link expires at %s (15 minutes); after that, %s again.",
 			redirectURI, s.CompleteStep, expires, s.Begin),
-	}, nil
+	}
 }
 
 // Complete finishes the authorization from the address the user's browser

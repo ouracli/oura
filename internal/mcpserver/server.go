@@ -244,19 +244,42 @@ func addTool[In any](s *mcp.Server, name, desc string, run func(ctx context.Cont
 
 // resolveClient builds the API client, converting a credential error into an
 // error result so the agent sees the same envelope it would from the CLI,
-// except that a missing or unrefreshable credential points at the in-chat
-// login (oura_auth_begin) rather than only at a terminal command.
+// except that a missing or unrefreshable credential leads to the in-chat
+// login rather than only to a terminal command: when the app credentials are
+// configured the result carries the login link itself (see loginRequired),
+// and otherwise the hint points at oura_auth_begin.
 func resolveClient(ctx context.Context, makeClient func(ctx context.Context) (*ouraapi.Client, error)) (*ouraapi.Client, *mcp.CallToolResult) {
 	client, err := makeClient(ctx)
 	if err != nil {
 		env := envelope.From(err)
 		switch env.Reason {
 		case "no_credentials", "refresh_failed":
+			if login, err := authflow.BeginOrResume(ctx, authflow.MCP, nil); err == nil {
+				return nil, loginRequired(env, login)
+			}
 			env = envelope.New(env.Kind, env.Reason, env.Message, loginHint)
 		}
 		return nil, errorResult(env)
 	}
 	return client, nil
+}
+
+// loginRequired is the error result for a data tool called without a usable
+// login: the usual envelope, plus the login that oura_auth_begin would have
+// returned, so the agent can show the link without another round trip.
+func loginRequired(env *envelope.Error, login authflow.BeginResult) *mcp.CallToolResult {
+	env = envelope.New(env.Kind, env.Reason, env.Message,
+		"the user is not logged in to Oura: show them login.authorize_url and follow login.instructions "+
+			"(they open it, approve, and paste back the address their browser lands on; then call oura_auth_complete "+
+			"with it as redirect_url), then retry this tool")
+	b, err := json.Marshal(struct {
+		Error *envelope.Error      `json:"error"`
+		Login authflow.BeginResult `json:"login"`
+	}{env, login})
+	if err != nil {
+		return errorResult(env)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, IsError: true}
 }
 
 // loginHint is the next step for an MCP session without usable credentials.

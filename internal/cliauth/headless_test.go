@@ -222,3 +222,45 @@ func TestBeginOAuthFailsEarlyOnUnregisteredRedirectURI(t *testing.T) {
 		t.Errorf("a rejected begin left a pending record behind (loadPending err = %v)", err)
 	}
 }
+
+func TestResumeOAuthReusesALivePendingRecord(t *testing.T) {
+	withPreflight(t, http.StatusFound)
+	dir := t.TempDir()
+	authURL, p, err := BeginOAuth(context.Background(), dir, "client-abc", nil, DefaultRedirectURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gotP, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI, nil, 5*time.Minute)
+	if !ok || got != authURL || gotP.State != p.State {
+		t.Fatalf("ResumeOAuth = %q, %v, %v; want the begun %q", got, gotP.State, ok, authURL)
+	}
+}
+
+func TestResumeOAuthRefusesARecordThatDoesNotMatchOrIsNearlyExpired(t *testing.T) {
+	withPreflight(t, http.StatusFound)
+	dir := t.TempDir()
+	if _, _, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI, nil, time.Minute); ok {
+		t.Fatal("resumed with no pending record")
+	}
+	if _, _, err := BeginOAuth(context.Background(), dir, "client-abc", []string{"daily"}, DefaultRedirectURI); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, client, redirect string
+		scopes                 []string
+		minLeft                time.Duration
+	}{
+		{"other app", "client-other", DefaultRedirectURI, []string{"daily"}, time.Minute},
+		{"other redirect", "client-abc", "http://localhost:9999/callback", []string{"daily"}, time.Minute},
+		{"other scopes", "client-abc", DefaultRedirectURI, nil, time.Minute},
+		{"too little time left", "client-abc", DefaultRedirectURI, []string{"daily"}, PendingTTL},
+	}
+	for _, c := range cases {
+		if _, _, ok := ResumeOAuth(dir, c.client, c.redirect, c.scopes, c.minLeft); ok {
+			t.Errorf("%s: resumed a pending record that does not fit", c.name)
+		}
+	}
+	if _, _, ok := ResumeOAuth(dir, "client-abc", DefaultRedirectURI, []string{"daily"}, time.Minute); !ok {
+		t.Error("did not resume the matching record")
+	}
+}
