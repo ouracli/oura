@@ -5,8 +5,8 @@ server on stdio, built with the official
 [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk).
 It registers one tool per entry in `internal/ouraapi/endpoints.go` — the same
 registry that generates the `oura` cobra commands and the `oura schema`
-manifest — plus two diagnostic tools, `oura_auth_status` and
-`oura_version`. Because all three
+manifest — plus the auth tools `oura_auth_status`, `oura_auth_begin` and
+`oura_auth_complete`, and `oura_version`. Because all three
 surfaces are generated from the same list, the tool set below can never drift
 from what the CLI supports; regenerate it yourself at any time with
 `oura mcp serve` and a `tools/list` call (see the bottom of this file), or by
@@ -17,7 +17,7 @@ credential-free sandbox environment instead of the real API — handy for
 trying the server with zero setup.
 
 ```sh
-oura mcp serve             # real API, needs credentials (keyring or OURA_TOKEN)
+oura mcp serve             # real API, needs credentials (stored, OURA_TOKEN, or log in from the chat)
 oura mcp serve --sandbox   # fake data, no credentials needed
 ```
 
@@ -31,8 +31,10 @@ It is listed in the official [MCP Registry](https://registry.modelcontextprotoco
 as `io.github.ouracli/oura`, and each release carries an MCP bundle
 (`oura_X.Y.Z.mcpb`) for clients that install bundles, such as Claude Desktop
 (Settings, Extensions, "Install extension"). The bundle contains its own copy
-of `oura` and does not put it on your `PATH`; install `oura` as well and run
-`oura auth login` once, because logging in needs a terminal and a browser.
+of `oura`. When installed it asks for the client ID and client secret of your
+Oura app (`user_config.client_id`, and `user_config.client_secret` marked
+sensitive) and passes them to the server as `OURA_CLIENT_ID` and
+`OURA_CLIENT_SECRET`; then log in from the chat (below).
 
 How it is built and published:
 
@@ -49,6 +51,76 @@ How it is built and published:
   OIDC, so no token is stored. `release.yml` calls it after GoReleaser; it can
   also be run by hand: `gh workflow run publish-mcp.yml -f tag=vX.Y.Z`.
 
+## Logging in from the chat (headless hosts)
+
+`oura auth login` needs a browser on the machine running oura that can reach
+a loopback listener there. A server hosted headless (say, a container that
+runs MCP bundles and exposes them over HTTP) has neither, and the person
+using it is on another device. The paste-back flow covers that case.
+
+**Setup, once:**
+
+1. Create an OAuth app at <https://developer.ouraring.com/> and register the
+   redirect URI `http://localhost:8989/callback` on it, exactly. (Use
+   another URI by setting `OURA_REDIRECT_URI` on the server and registering
+   that one instead.) The page never has to load; only its address matters.
+2. Give the server the app's credentials as environment variables:
+   `OURA_CLIENT_ID` and `OURA_CLIENT_SECRET`. For the bundle, that means
+   filling in the client ID and secret fields in the MCP host's settings for
+   this server. Nothing else reads them: no tool accepts a client ID or
+   secret as an argument, so the secret never enters the agent's context.
+
+**Flow:**
+
+1. The agent calls `oura_auth_begin` (optional `scopes`, comma or space
+   separated; omit for all). The server saves a pending record and returns
+   the link plus instructions to relay.
+2. The user opens `authorize_url` on any device and approves. The browser
+   is sent to `http://localhost:8989/callback?code=...&state=...`, which
+   fails to load. That is expected.
+3. The user copies the full address from the address bar into the chat, and
+   the agent calls `oura_auth_complete` with it as `redirect_url` within 15
+   minutes. The server checks the state, exchanges the code, and stores the
+   tokens (and the app credentials, so refresh keeps working if the env vars
+   are later removed) in the OS keyring or, in a container, the encrypted
+   file under the config dir.
+
+Example exchange:
+
+```json
+→ {"name":"oura_auth_begin","arguments":{"scopes":"daily personal"}}
+← {"authorize_url":"https://cloud.ouraring.com/oauth/authorize?client_id=...&redirect_uri=http%3A%2F%2Flocalhost%3A8989%2Fcallback&response_type=code&scope=daily+personal&state=Pl4h...","redirect_uri":"http://localhost:8989/callback","expires_at":"2026-12-13T02:45:58Z","instructions":"Ask the user to open authorize_url in a web browser on any device (phone or laptop), sign in to Oura and approve access. Oura then sends the browser to http://localhost:8989/callback?code=...; that page will fail to load, which is expected (nothing is listening there). Ask the user to copy the full address from the browser's address bar and give it to you, then call oura_auth_complete with that address as redirect_url. ..."}
+→ {"name":"oura_auth_complete","arguments":{"redirect_url":"http://localhost:8989/callback?code=Xy...&state=Pl4h..."}}
+← {"backend":"encrypted-file","expires_at":"2026-12-14T02:40:12Z","method":"oauth","scopes":["daily","personal"],"stored":true}
+```
+
+Failures are envelopes like every other tool's. The ones specific to this
+flow:
+
+| reason | kind | meaning |
+|---|---|---|
+| `missing_app_credentials` | `config` | neither `OURA_CLIENT_ID`/`OURA_CLIENT_SECRET` nor stored credentials provide the app credentials; set them in the host's settings |
+| `redirect_uri_not_registered` | `config` | Oura rejected the redirect URI up front; register it on the app |
+| `invalid_redirect_uri` | `config` | `OURA_REDIRECT_URI` is not an absolute http(s) URL |
+| `no_pending_authorization` | `auth` | `oura_auth_complete` without a prior `oura_auth_begin` (or after it already succeeded) |
+| `authorization_expired` | `auth` | more than 15 minutes since `oura_auth_begin` |
+| `state_mismatch` | `auth` | the address is from a different or older attempt; use the newest link |
+| `authorization_denied` | `auth` | the user clicked Deny |
+| `invalid_redirect_url` | `usage` | the pasted text is not a redirect address with a code |
+| `app_credentials_changed` | `config` | the client ID changed between begin and complete |
+| `oauth_failed` | `auth` | Oura refused the code (single-use, expires within minutes) or the client secret |
+
+**Security notes.** The client secret only ever comes from the server's
+environment or its encrypted store. The authorization code does pass
+through the agent, but it is single-use, expires within minutes, and cannot
+be exchanged without the client secret. The `state` is 32 random bytes,
+saved only on the server (`oauth-pending.json` in the config dir, mode
+`0600`, no secrets), and checked before anything else in the pasted address
+is trusted; a new `oura_auth_begin` replaces the previous attempt.
+
+The same flow exists on the CLI as `oura auth begin` and
+`oura auth complete <redirect-url>` (or `-` to read the address from stdin).
+
 ## Result and error shape
 
 Every tool returns a single `text` content block. On success it's the raw
@@ -58,7 +130,7 @@ same envelope the CLI prints to stdout, with `isError: true` set on the
 result so a model sees the failure and can self-correct:
 
 ```json
-{"content":[{"type":"text","text":"{\"error\":{\"kind\":\"auth\",\"code\":2,\"reason\":\"no_credentials\",\"message\":\"no Oura credentials are configured\",\"hint\":\"run 'oura auth login', set OURA_TOKEN, or use --sandbox for fake data\"}}"}],"isError":true}
+{"content":[{"type":"text","text":"{\"error\":{\"kind\":\"auth\",\"code\":2,\"reason\":\"no_credentials\",\"message\":\"no Oura credentials are configured\",\"hint\":\"call oura_auth_begin to log in from this chat (needs OURA_CLIENT_ID and OURA_CLIENT_SECRET set in the MCP host's settings for this server), or run 'oura auth login' in a terminal on the server's machine; set OURA_TOKEN, or use --sandbox for fake data\"}}"}],"isError":true}
 ```
 
 See `AGENTS.md` / `README.md` for the full `.error.kind` → exit-code →
@@ -98,7 +170,9 @@ endpoint's parameter style (shown per tool below):
 | `oura_rest_mode` | `rest_mode_period` | date range + fields | |
 | `oura_ring` | `ring_configuration` | `next_token` + `fields` only | no date window |
 | `oura_profile` | `personal_info` | none | bare object, not a collection; **no sandbox route** |
-| `oura_auth_status` | — | none | reports auth method/backend/scopes/expiry; no secrets, no network call |
+| `oura_auth_status` | — | none | reports auth method/backend/scopes/expiry, `app_credentials` (`env`/`stored`/null) and a `hint` when unauthenticated; no secrets, no network call |
+| `oura_auth_begin` | — | `scopes` (optional) | starts the paste-back login; returns `authorize_url`, `redirect_uri`, `expires_at`, `instructions` |
+| `oura_auth_complete` | — | `redirect_url` (required) | finishes it; returns `stored`, `backend`, `method`, `scopes`, `expires_at` |
 | `oura_version` | — | none | reports the build serving this session: version, commit, build date, sandbox flag; no network call |
 
 Every tool's `description` (visible via `tools/list`) is generated from the
@@ -166,6 +240,24 @@ or in `claude_desktop_config.json`:
     "oura": {
       "command": "oura",
       "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
+To log in from the chat instead of a terminal, give the server the app
+credentials in its environment:
+
+```json
+{
+  "mcpServers": {
+    "oura": {
+      "command": "oura",
+      "args": ["mcp", "serve"],
+      "env": {
+        "OURA_CLIENT_ID": "your-client-id",
+        "OURA_CLIENT_SECRET": "your-client-secret"
+      }
     }
   }
 }

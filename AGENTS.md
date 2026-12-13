@@ -37,7 +37,7 @@ an actionable next command or fact, not filler; read it before improvising.
 |------|------|----------------|---------------------|
 | 0 | `ok` | success | proceed |
 | 1 | `internal` | a bug in ouracli | report it verbatim; don't retry blindly |
-| 2 | `auth` | missing/invalid/expired credentials, HTTP 401/403 | run `oura auth login`, or check `OURA_TOKEN` if you set it; **do not loop retrying** — it will not fix itself |
+| 2 | `auth` | missing/invalid/expired credentials, HTTP 401/403 | run `oura auth login` (no local browser: `oura auth begin`/`complete`; over MCP: `oura_auth_begin`), or check `OURA_TOKEN` if you set it; **do not loop retrying** — it will not fix itself |
 | 3 | `usage` | you passed something invalid (bad flag, bad date, unknown command) | fix the invocation; consult `oura schema` if unsure of a flag name or type |
 | 4 | `config` | keyring/config-file problem, independent of any one request | run `oura doctor` and act on its hints before retrying |
 | 5 | `api` | Oura rejected or failed the request for a reason other than auth (4xx/5xx) | inspect `.error.reason` and `.error.message`; often not retryable without changing the request |
@@ -116,7 +116,8 @@ ways to consume it:
 
 Everything above applies identically over MCP: `oura mcp serve` exposes one
 tool per endpoint (`oura_sleep`, `oura_heartrate`, ...) plus
-`oura_auth_status` and `oura_version` (which build is serving the session:
+`oura_auth_status`, `oura_auth_begin`/`oura_auth_complete` (log in from the
+chat; see below) and `oura_version` (which build is serving the session:
 version, commit, build date, sandbox flag — call it when asked what version
 is running). Tool arguments mirror the CLI flags (`start_date`/
 `end_date` or `start_datetime`/`end_datetime`, `next_token`, `fields`,
@@ -127,3 +128,27 @@ each tool's `description` (generated from the same endpoint registry as
 `oura schema`) for its parameters, or shell out to `oura schema` once if
 you have CLI access alongside MCP. See `docs/MCP.md` for the full tool
 list.
+
+## Logging in without a local browser
+
+When credentials are missing and the user can't run `oura auth login` on the
+machine running oura (SSH, a container, a hosted MCP server), use the
+paste-back flow. Over MCP: call `oura_auth_begin` (optional `scopes`), relay
+its `instructions` and `authorize_url` to the user, wait for them to paste
+back the address their browser landed on (a `localhost` page that fails to
+load; that is expected), then call `oura_auth_complete` with it as
+`redirect_url`. On the CLI: `oura auth begin`, then
+`oura auth complete '<address>'` (or `-` for stdin). The user has 15
+minutes.
+
+The Oura app's client ID and secret come only from `OURA_CLIENT_ID` /
+`OURA_CLIENT_SECRET` in oura's environment (the MCP host's settings for the
+server) or from an earlier login. **Never ask the user to paste the client
+secret into the chat**; no tool accepts it. If begin fails with
+`config`/`missing_app_credentials`, tell the user to set those two values in
+the host's settings, using an app from https://developer.ouraring.com/ with
+the redirect URI from the hint registered on it. `state_mismatch` means the
+pasted address is from an older attempt, `authorization_expired` means 15
+minutes passed: begin again in both cases. `oura_auth_status` reports
+`app_credentials` (`"env"`, `"stored"` or `null`) so you can check before
+beginning.

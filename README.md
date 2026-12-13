@@ -130,6 +130,28 @@ run `oura auth login` again and approve heart-health access.
 Your tokens are now in your operating system's keychain — not in a file, not
 in your shell history — and refresh themselves automatically from here on.
 
+**No browser on this machine?** (an SSH session, a container, a server.)
+`oura auth login` needs a browser that can reach `localhost` on the same
+machine. Use the two-step paste-back flow instead; the browser can be on any
+other device:
+
+```sh
+export OURA_CLIENT_ID=...  OURA_CLIENT_SECRET=...   # from Step 1
+oura auth begin          # prints {"authorize_url": ..., "instructions": ...}
+# open authorize_url on your phone or laptop and click Accept. The browser
+# then tries to load http://localhost:8989/callback?code=...&state=... and
+# fails; that is expected. Copy that whole address from the address bar:
+oura auth complete 'http://localhost:8989/callback?code=...&state=...'
+```
+
+You have 15 minutes between `begin` and `complete`. The client ID and secret
+are read only from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` (or from an
+earlier login's stored credentials, which keep them encrypted alongside the
+tokens), never from a flag. The redirect URI is the same
+`http://localhost:8989/callback` you registered in Step 1; set
+`OURA_REDIRECT_URI` if you registered a different one. The MCP server offers
+the same flow as tools, so you can log in from a chat; see [MCP](#mcp).
+
 **Step 3 — check everything, then pull your data.**
 
 ```sh
@@ -150,6 +172,9 @@ Each data command defaults to the last 7 days; add `--start 2026-06-01
 | `redirect_uri_not_registered` | The redirect URI on your Oura app doesn't match | Edit your app at developer.ouraring.com and set it to exactly `http://localhost:8989/callback` |
 | `authorization_timeout` | You didn't click Accept in the browser in time | Run `oura auth login` again and approve the browser prompt |
 | `authorization_denied` | You clicked Deny | Run `oura auth login` again and click Accept |
+| `missing_app_credentials` | `oura auth begin` (or the MCP tool) has no client ID/secret | Set `OURA_CLIENT_ID` and `OURA_CLIENT_SECRET` (for an MCP server, in the MCP host's settings), or run `oura auth login` once |
+| `state_mismatch` | The pasted address is from an older login attempt | Open the link from your most recent `oura auth begin` and paste the address that one lands on |
+| `authorization_expired` | More than 15 minutes passed after `oura auth begin` | Run `oura auth begin` again |
 | `token_rejected` | Token expired or was revoked | Run `oura auth login` again |
 | `subscription_required` / a 403 | Your Oura membership lapsed, or you unticked a data type on the consent screen | Renew membership, or re-login and leave all scopes ticked |
 
@@ -199,7 +224,7 @@ full, current list — the table below is illustrative, not exhaustive.
 | `oura rest-mode` | `rest_mode_period` | Rest Mode periods |
 | `oura ring` | `ring_configuration` | ring hardware config |
 | `oura profile` | `personal_info` | user id, age, sex, height, weight, email — **no sandbox route** |
-| `oura auth login\|status\|logout` | — | credential management |
+| `oura auth login\|begin\|complete\|status\|logout` | — | credential management (`begin`/`complete`: paste-back login without a local browser) |
 | `oura doctor` | — | onboarding diagnostics |
 | `oura schema` | — | JSON tool manifest |
 | `oura mcp serve` | — | MCP server on stdio |
@@ -346,15 +371,31 @@ committed to the NDJSON shape:
 `oura mcp serve` runs an MCP server on stdio (via the official
 [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk)) that exposes
 every entry in the endpoint registry as a tool (`oura_sleep`,
-`oura_heartrate`, `oura_workouts`, ...), plus `oura_auth_status`. See
-[docs/MCP.md](docs/MCP.md) for the full tool list and argument reference.
+`oura_heartrate`, `oura_workouts`, ...), plus `oura_auth_status`,
+`oura_auth_begin` / `oura_auth_complete` (log in from the chat) and
+`oura_version`. See [docs/MCP.md](docs/MCP.md) for the full tool list and
+argument reference.
 
 It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io)
 as `io.github.ouracli/oura`, and each release carries an MCP bundle
 (`oura_X.Y.Z.mcpb`) for clients that install bundles, such as Claude Desktop
-(Settings, Extensions, "Install extension"). The bundle contains its own copy
-of `oura` and does not put it on your `PATH`; install `oura` as well and run
-`oura auth login` once, because logging in needs a terminal and a browser.
+(Settings, Extensions, "Install extension"). The bundle asks for your Oura
+app's client ID and client secret when you install it (create the app as in
+[Connecting your real ring](#connecting-your-real-ring)); the host stores
+them and hands them to the server as `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET`.
+
+**Logging in from the chat.** Ask the assistant to connect your Oura
+account. It calls `oura_auth_begin` and gives you a link; open it on any
+device and approve. The browser then lands on
+`http://localhost:8989/callback?code=...` and fails to load, which is
+expected. Paste that full address back into the chat and the assistant
+calls `oura_auth_complete`. This also works when the server runs headless
+somewhere else, e.g. in a container: set `OURA_CLIENT_ID` and
+`OURA_CLIENT_SECRET` in that host's settings for the server. The client
+secret never passes through the chat; the one-time code in the pasted
+address does, but it is single-use, expires within minutes, and is useless
+without the secret. Logging in once in a terminal with `oura auth login`
+works too.
 
 Register it with the Claude Code CLI:
 
@@ -400,13 +441,30 @@ the same failure shape it would from the CLI and can react the same way.
 
 ## Auth details
 
-- **OAuth2 authorization-code flow**, loopback redirect only (no PKCE, no
-  device flow). Two quirks worth knowing: the *authorize* endpoint lives on
+- **OAuth2 authorization-code flow** (no PKCE, no device flow), in two
+  forms: `oura auth login` catches the redirect on a loopback listener;
+  `oura auth begin` + `oura auth complete` (and the `oura_auth_begin` /
+  `oura_auth_complete` MCP tools) are a paste-back flow for hosts with no
+  usable browser, where the user approves on any device and pastes back the
+  address the browser lands on. `begin` saves a pending record
+  (`oauth-pending.json` in the config dir, `0600`: state, redirect URI,
+  scopes, client ID, timestamps; no secrets) that expires after 15 minutes;
+  `complete` checks the pasted state against it before exchanging the code.
+  Two quirks worth knowing: the *authorize* endpoint lives on
   `cloud.ouraring.com` but the *token* endpoint lives on `api.ouraring.com`
   (ouracli handles the split transparently), and Oura's **refresh tokens are
   single-use and rotate on every exchange** — ouracli persists the newly
   rotated refresh token to the store before ever using the new access token,
-  so a crash mid-refresh can't strand the account.
+  so a crash mid-refresh can't strand the account. Refreshes are serialized
+  within a process, so concurrent MCP tool calls don't spend the same
+  refresh token twice.
+- **App credentials** for the paste-back flow come from `OURA_CLIENT_ID` /
+  `OURA_CLIENT_SECRET`, or from an earlier login's stored credentials (the
+  client ID and secret are saved encrypted alongside the tokens, which is
+  also what keeps refresh working after the env vars are removed). They are
+  never accepted as MCP tool arguments. `OURA_REDIRECT_URI` overrides the
+  redirect URI (default `http://localhost:8989/callback`); whichever you
+  use must be registered on the app at <https://developer.ouraring.com/>.
 - **Scopes** (space-separated; pass a subset via `--scopes`, or leave empty
   to request all): `email personal daily heartrate workout tag session
   spo2`. Oura lets a user untick individual scopes on the consent screen, so
