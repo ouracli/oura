@@ -159,7 +159,38 @@ func (f fileStore) Save(c Credentials) error {
 		return err
 	}
 	sealed := gcm.Seal(nonce, nonce, plain, nil)
-	return os.WriteFile(f.credPath(), sealed, 0o600)
+	return writeFileAtomic(f.credPath(), sealed)
+}
+
+// writeFileAtomic replaces path with data (mode 0600) by writing a sibling
+// temp file and renaming it over path, so a concurrent reader sees either the
+// old or the new contents, never a truncated file.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed; CreateTemp uses 0600
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// Windows refuses to replace a file another handle has open; a reader
+	// holds it only for the length of one ReadFile, so retry briefly.
+	for attempt := 0; ; attempt++ {
+		err = os.Rename(tmp.Name(), path)
+		if err == nil || attempt == 4 {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (f fileStore) Load() (Credentials, error) {

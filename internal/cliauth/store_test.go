@@ -223,3 +223,42 @@ func TestHeadlessContainerFallsBackToEncryptedFileUnderHome(t *testing.T) {
 			got.ClientID, got.ClientSecret, want.ClientID, want.ClientSecret)
 	}
 }
+
+// TestFileStoreLoadNeverSeesAPartialSave pins atomic replacement of
+// credentials.enc. A tool call that only reads the store can run while
+// another call's refresh is saving rotated tokens; with an in-place
+// truncate-and-write the reader can catch an empty or half-written file and
+// fail to decrypt it.
+func TestFileStoreLoadNeverSeesAPartialSave(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows cannot rename over a file a reader holds open; Save retries
+		// briefly, but this test's hot read loop would starve it.
+		t.Skip("rename-over-open-file semantics differ on Windows")
+	}
+	fs := newTestFileStore(t)
+	if err := fs.Save(sampleCreds()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c := sampleCreds()
+		for i := range 300 {
+			c.AccessToken = strings.Repeat("a", 100+i)
+			if err := fs.Save(c); err != nil {
+				t.Errorf("Save: %v", err)
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if _, err := fs.Load(); err != nil {
+			t.Fatalf("Load during concurrent Save: %v", err)
+		}
+	}
+}
