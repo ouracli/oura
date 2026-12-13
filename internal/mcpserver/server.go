@@ -21,6 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ouracli/oura/internal/authflow"
 	"github.com/ouracli/oura/internal/cliauth"
 	"github.com/ouracli/oura/internal/envelope"
 	"github.com/ouracli/oura/internal/ouraapi"
@@ -58,6 +59,18 @@ type datetimeRangeArgs struct {
 type tokenOnlyArgs struct {
 	NextToken string `json:"next_token,omitempty" jsonschema:"pagination cursor: pass a previous response's next_token to fetch the next page"`
 	Fields    string `json:"fields,omitempty" jsonschema:"comma-separated field projection; valid names are listed in this tool's description"`
+}
+
+// authBeginArgs are oura_auth_begin's parameters. Deliberately no client ID
+// or secret: app credentials come only from the server's environment or the
+// store, so a secret never passes through the agent's context.
+type authBeginArgs struct {
+	Scopes string `json:"scopes,omitempty" jsonschema:"scopes to request, comma or space separated (email personal daily heartrate workout tag session spo2 heart_health); omit to request all"`
+}
+
+// authCompleteArgs are oura_auth_complete's parameters.
+type authCompleteArgs struct {
+	RedirectURL string `json:"redirect_url" jsonschema:"the full address the user's browser landed on after approving, e.g. http://localhost:8989/callback?code=...&state=... (copied from the address bar; the page itself fails to load)"`
 }
 
 // emptyArgs is the parameter type for tools that take no input
@@ -169,14 +182,38 @@ func New(build BuildInfo, sandbox bool, makeClient func(ctx context.Context) (*o
 		}
 	}
 
-	addTool(server, "oura_auth_status",
-		"Report whether oura has stored Oura credentials and how (method, backend, granted scopes, token expiry). No secrets are returned. Call this first to diagnose auth before invoking data tools.",
-		func(_ context.Context, _ emptyArgs) *mcp.CallToolResult {
-			b, err := json.Marshal(authStatus())
+	addTool(server, "oura_auth_begin",
+		"Start logging in to Oura from this chat, for a server with no browser of its own (e.g. hosted in a container). "+
+			"Returns authorize_url, redirect_uri, expires_at and instructions: have the user open authorize_url on any device, "+
+			"approve, then copy the full address of the page the browser lands on (it fails to load; that is expected) and "+
+			"pass it to oura_auth_complete within 15 minutes. Takes optional scopes only; the Oura app's client ID and secret "+
+			"come from the server's OURA_CLIENT_ID/OURA_CLIENT_SECRET settings, never from tool arguments.",
+		func(ctx context.Context, in authBeginArgs) *mcp.CallToolResult {
+			res, err := authflow.Begin(ctx, authflow.MCP, authflow.ParseScopes(in.Scopes))
 			if err != nil {
 				return errorResult(err)
 			}
-			return textResult(string(b))
+			return jsonResult(res)
+		})
+
+	addTool(server, "oura_auth_complete",
+		"Finish the login started by oura_auth_begin: pass the full address the user's browser landed on as redirect_url. "+
+			"Validates it, exchanges the one-time code, and stores the credentials on the server. Returns stored, backend, "+
+			"method, scopes and expires_at; no secrets.",
+		func(ctx context.Context, in authCompleteArgs) *mcp.CallToolResult {
+			res, err := authflow.Complete(ctx, authflow.MCP, in.RedirectURL)
+			if err != nil {
+				return errorResult(err)
+			}
+			return jsonResult(res)
+		})
+
+	addTool(server, "oura_auth_status",
+		"Report whether oura has stored Oura credentials and how (method, backend, granted scopes, token expiry), and whether "+
+			"the Oura app credentials for oura_auth_begin are configured. No secrets are returned. Call this first to diagnose "+
+			"auth before invoking data tools.",
+		func(_ context.Context, _ emptyArgs) *mcp.CallToolResult {
+			return jsonResult(authStatus())
 		})
 
 	addTool(server, "oura_version",
@@ -206,13 +243,34 @@ func addTool[In any](s *mcp.Server, name, desc string, run func(ctx context.Cont
 }
 
 // resolveClient builds the API client, converting a credential error into an
-// error result so the agent sees the same envelope it would from the CLI.
+// error result so the agent sees the same envelope it would from the CLI,
+// except that a missing or unrefreshable credential points at the in-chat
+// login (oura_auth_begin) rather than only at a terminal command.
 func resolveClient(ctx context.Context, makeClient func(ctx context.Context) (*ouraapi.Client, error)) (*ouraapi.Client, *mcp.CallToolResult) {
 	client, err := makeClient(ctx)
 	if err != nil {
-		return nil, errorResult(err)
+		env := envelope.From(err)
+		switch env.Reason {
+		case "no_credentials", "refresh_failed":
+			env = envelope.New(env.Kind, env.Reason, env.Message, loginHint)
+		}
+		return nil, errorResult(env)
 	}
 	return client, nil
+}
+
+// loginHint is the next step for an MCP session without usable credentials.
+const loginHint = "call oura_auth_begin to log in from this chat (needs OURA_CLIENT_ID and OURA_CLIENT_SECRET " +
+	"set in the MCP host's settings for this server), or run 'oura auth login' in a terminal on the server's machine; " +
+	"set OURA_TOKEN, or use --sandbox for fake data"
+
+// jsonResult marshals v as a single successful text-content result.
+func jsonResult(v any) *mcp.CallToolResult {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return errorResult(err)
+	}
+	return textResult(string(b))
 }
 
 // setFields validates a requested fields projection against ep's registry
@@ -321,6 +379,12 @@ func authStatus() map[string]any {
 		"expires_at":    nil,
 		"expired":       false,
 		"env_override":  envOverride,
+		// Where oura_auth_begin would take the app credentials from: "env",
+		// "stored", or null when it would fail with missing_app_credentials.
+		"app_credentials": nil,
+	}
+	if app, err := cliauth.ResolveAppCredentials(store); err == nil {
+		out["app_credentials"] = app.Source
 	}
 	if envOverride {
 		out["authenticated"] = true
@@ -337,6 +401,15 @@ func authStatus() map[string]any {
 		if !creds.Expiry.IsZero() {
 			out["expires_at"] = creds.Expiry.UTC().Format(time.RFC3339)
 			out["expired"] = time.Now().After(creds.Expiry)
+		}
+	}
+	if out["authenticated"] == false {
+		if out["app_credentials"] == nil {
+			out["hint"] = "set OURA_CLIENT_ID and OURA_CLIENT_SECRET in the MCP host's settings for this server " +
+				"(from an app at https://developer.ouraring.com/ with redirect URI " + cliauth.DefaultRedirectURI +
+				" registered, or OURA_REDIRECT_URI), then call oura_auth_begin; or run 'oura auth login' in a terminal"
+		} else {
+			out["hint"] = "call oura_auth_begin to log in from this chat"
 		}
 	}
 	return out

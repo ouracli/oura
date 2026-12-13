@@ -42,6 +42,14 @@
       "description": "Daily activity score with steps, active/total calories, MET minutes, and time spent in each intensity zone."
     },
     {
+      "name": "oura_auth_begin",
+      "description": "Start logging in to Oura from the chat: returns a link to approve on any device, for servers without a browser of their own."
+    },
+    {
+      "name": "oura_auth_complete",
+      "description": "Finish the login started by oura_auth_begin from the address the browser landed on, and store the credentials."
+    },
+    {
       "name": "oura_auth_status",
       "description": "Report whether oura has stored Oura credentials and how (method, backend, granted scopes, token expiry)."
     },

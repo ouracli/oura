@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ouracli/oura/internal/cliauth"
 	"github.com/ouracli/oura/internal/envelope"
@@ -160,6 +162,14 @@ func appCredentials(s Surface, redirectURI string) (cliauth.AppCredentials, erro
 				"exact redirect URI: "+redirectURI)
 	}
 	return app, nil
+}
+
+// ParseScopes splits a comma- or whitespace-separated scope list. Empty input
+// yields no scopes, which requests all of them.
+func ParseScopes(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
 }
 
 // LoginResult is the object `oura auth login` prints and the MCP

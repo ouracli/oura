@@ -33,8 +33,11 @@ func newMCPServeCmd() *cobra.Command {
 		Short: "Serve every Oura data type as an MCP tool over stdio",
 		Long: "Runs an MCP server on stdio using the official Go SDK. Every entry in the\n" +
 			"endpoint registry becomes a tool (oura_sleep, oura_heartrate, ...), plus\n" +
-			"oura_auth_status for diagnosing credentials and oura_version for reporting\n" +
-			"the build serving the session. Tool results carry the raw Oura JSON;\n" +
+			"oura_auth_status for diagnosing credentials, oura_auth_begin and\n" +
+			"oura_auth_complete for logging in from the chat on a host with no browser\n" +
+			"(app credentials come from OURA_CLIENT_ID/OURA_CLIENT_SECRET, never from\n" +
+			"tool arguments), and oura_version for reporting the build serving the\n" +
+			"session. Tool results carry the raw Oura JSON;\n" +
 			"failures carry the same error envelope the CLI emits. --sandbox serves\n" +
 			"fake data with no credentials. stdout is owned by the MCP protocol; human\n" +
 			"progress goes to stderr.",

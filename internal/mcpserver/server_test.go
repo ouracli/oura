@@ -17,9 +17,15 @@ import (
 // these tests: the handlers under test fail validation before any request.
 func session(t *testing.T, build BuildInfo, sandbox bool) *mcp.ClientSession {
 	t.Helper()
-	server := New(build, sandbox, func(ctx context.Context) (*ouraapi.Client, error) {
+	return sessionWith(t, build, sandbox, func(ctx context.Context) (*ouraapi.Client, error) {
 		return ouraapi.New("test-token", time.Second), nil
 	})
+}
+
+// sessionWith is session with a caller-supplied credential resolver.
+func sessionWith(t *testing.T, build BuildInfo, sandbox bool, makeClient func(ctx context.Context) (*ouraapi.Client, error)) *mcp.ClientSession {
+	t.Helper()
+	server := New(build, sandbox, makeClient)
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(context.Background(), st, nil)
 	if err != nil {
@@ -62,7 +68,7 @@ func textOf(t *testing.T, res *mcp.CallToolResult) string {
 }
 
 // TestToolListCoversRegistryAndDiagnostics pins the tool surface: one tool
-// per registry endpoint plus oura_auth_status and oura_version.
+// per registry endpoint plus the auth tools and oura_version.
 func TestToolListCoversRegistryAndDiagnostics(t *testing.T) {
 	tools := listTools(t, session(t, BuildInfo{Version: "1.2.3"}, false))
 	for _, ep := range ouraapi.Endpoints {
@@ -70,7 +76,7 @@ func TestToolListCoversRegistryAndDiagnostics(t *testing.T) {
 			t.Errorf("missing tool %q", ep.MCPTool)
 		}
 	}
-	for _, name := range []string{"oura_auth_status", "oura_version"} {
+	for _, name := range []string{"oura_auth_status", "oura_auth_begin", "oura_auth_complete", "oura_version"} {
 		if tools[name] == nil {
 			t.Errorf("missing diagnostic tool %q", name)
 		}
