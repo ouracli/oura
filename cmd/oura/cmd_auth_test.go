@@ -23,10 +23,12 @@ func runOura(t *testing.T, stdin string, args ...string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer out.Close() // closed before TempDir cleanup, which Windows requires
 	in, err := os.CreateTemp(dir, "stdin")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer in.Close()
 	if _, err := in.WriteString(stdin); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ package oauthtest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,8 +74,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(s.preflightStatus)
 	case r.Host == "api.ouraring.com" && r.URL.Path == "/oauth/token":
-		_ = r.ParseForm()
-		s.tokenForms = append(s.tokenForms, r.PostForm)
+		// Parsed by hand rather than with Request.ParseForm: this package is
+		// part of ./..., and govulncheck would otherwise trace production
+		// HTTP servers into ParseForm through this handler.
+		body, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(body))
+		s.tokenForms = append(s.tokenForms, form)
 		if s.tokenStatus != http.StatusOK {
 			w.WriteHeader(s.tokenStatus)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
