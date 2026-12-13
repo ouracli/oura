@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,11 +32,22 @@ type bundleLaunch struct {
 	Args    []string `json:"args"`
 }
 
+type bundleUserConfig struct {
+	Type        string `json:"type"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Required    bool   `json:"required"`
+	Sensitive   bool   `json:"sensitive"`
+}
+
 type bundleManifest struct {
-	Name           string `json:"name"`
-	Version        string `json:"version"`
-	ToolsGenerated bool   `json:"tools_generated"`
-	Tools          []struct {
+	ManifestVersion string                      `json:"manifest_version"`
+	Name            string                      `json:"name"`
+	Version         string                      `json:"version"`
+	LongDescription string                      `json:"long_description"`
+	UserConfig      map[string]bundleUserConfig `json:"user_config"`
+	ToolsGenerated  bool                        `json:"tools_generated"`
+	Tools           []struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 	} `json:"tools"`
@@ -43,6 +55,7 @@ type bundleManifest struct {
 		Type      string `json:"type"`
 		MCPConfig struct {
 			bundleLaunch
+			Env               map[string]string       `json:"env"`
 			PlatformOverrides map[string]bundleLaunch `json:"platform_overrides"`
 		} `json:"mcp_config"`
 	} `json:"server"`
@@ -177,5 +190,50 @@ func TestBundleAndRegistryEntryCarryThePlaceholderVersionTheReleaseReplaces(t *t
 
 	if manifest.Version != "0.0.0" || entry.Version != "0.0.0" {
 		t.Errorf("committed versions are %q (bundle) and %q (registry entry), want the placeholder 0.0.0", manifest.Version, entry.Version)
+	}
+}
+
+// TestBundleAsksForTheAppCredentialsAndPassesThemAsEnv pins how a bundle host
+// (Claude Desktop, mcphost) supplies the Oura app credentials: user_config
+// fields the host prompts for and stores (the secret masked), substituted
+// into the server's OURA_CLIENT_ID/OURA_CLIENT_SECRET, which is the only
+// place oura_auth_begin reads them from besides the store.
+func TestBundleAsksForTheAppCredentialsAndPassesThemAsEnv(t *testing.T) {
+	var manifest bundleManifest
+	readJSONFile(t, bundleManifestPath, &manifest)
+
+	if manifest.ManifestVersion != "0.3" {
+		t.Errorf("manifest_version = %q, want 0.3", manifest.ManifestVersion)
+	}
+	want := map[string]struct {
+		sensitive bool
+		env       string
+	}{
+		"client_id":     {false, "OURA_CLIENT_ID"},
+		"client_secret": {true, "OURA_CLIENT_SECRET"},
+	}
+	if got := slices.Sorted(maps.Keys(manifest.UserConfig)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
+		t.Errorf("user_config keys = %v, want %v", got, slices.Sorted(maps.Keys(want)))
+	}
+	for key, w := range want {
+		uc, ok := manifest.UserConfig[key]
+		if !ok {
+			continue
+		}
+		if uc.Type != "string" || !uc.Required || uc.Title == "" || uc.Description == "" {
+			t.Errorf("user_config.%s = %+v, want a required string with a title and description", key, uc)
+		}
+		if uc.Sensitive != w.sensitive {
+			t.Errorf("user_config.%s.sensitive = %v, want %v", key, uc.Sensitive, w.sensitive)
+		}
+		if got, want := manifest.Server.MCPConfig.Env[w.env], "${user_config."+key+"}"; got != want {
+			t.Errorf("mcp_config.env.%s = %q, want %q", w.env, got, want)
+		}
+	}
+	if len(manifest.Server.MCPConfig.Env) != len(want) {
+		t.Errorf("mcp_config.env = %v, want only the two app credential variables", manifest.Server.MCPConfig.Env)
+	}
+	if !strings.Contains(manifest.LongDescription, "oura_auth_begin") {
+		t.Errorf("long_description does not describe the in-chat login: %q", manifest.LongDescription)
 	}
 }

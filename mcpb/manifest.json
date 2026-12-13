@@ -4,7 +4,7 @@
   "display_name": "Oura Ring (oura CLI)",
   "version": "0.0.0",
   "description": "Read your Oura Ring data: sleep, readiness, activity, heart rate, stress, SpO2 and workouts.",
-  "long_description": "Runs `oura mcp serve`, the MCP server of the oura command line for the Oura Ring API v2. Every tool is read-only and returns JSON.\n\nLog in once from a terminal with `oura auth login` before the tools return data. See the documentation link for the steps.",
+  "long_description": "Runs `oura mcp serve`, the MCP server of the oura command line for the Oura Ring API v2. Every data tool is read-only and returns JSON.\n\nBefore installing, create a free OAuth app at https://developer.ouraring.com/ and register the redirect URI http://localhost:8989/callback on it, then enter its client ID and client secret when the host asks. Log in from the chat: ask your assistant to connect your Oura account. It calls `oura_auth_begin` and gives you a link to approve on any device (phone or laptop); after you approve, the browser lands on a localhost page that fails to load, which is expected. Copy that page's full address back into the chat and the assistant finishes with `oura_auth_complete`. The client secret stays in the host's settings and never passes through the chat. See the documentation link for details.",
   "author": {
     "name": "ouracli",
     "url": "https://ouracli.com/"
@@ -25,7 +25,10 @@
         "mcp",
         "serve"
       ],
-      "env": {},
+      "env": {
+        "OURA_CLIENT_ID": "${user_config.client_id}",
+        "OURA_CLIENT_SECRET": "${user_config.client_secret}"
+      },
       "platform_overrides": {
         "win32": {
           "command": "${__dirname}/server/oura.exe"
@@ -34,6 +37,22 @@
           "command": "${__dirname}/server/oura-linux"
         }
       }
+    }
+  },
+  "user_config": {
+    "client_id": {
+      "type": "string",
+      "title": "Oura client ID",
+      "description": "Client ID of your OAuth app at https://developer.ouraring.com/ (register the redirect URI http://localhost:8989/callback on it).",
+      "required": true,
+      "sensitive": false
+    },
+    "client_secret": {
+      "type": "string",
+      "title": "Oura client secret",
+      "description": "Client secret of the same OAuth app. Stored by the host and passed to the server as OURA_CLIENT_SECRET; it is never sent through the chat.",
+      "required": true,
+      "sensitive": true
     }
   },
   "tools": [
