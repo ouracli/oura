@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/ouracli/oura/internal/authflow"
 	"github.com/ouracli/oura/internal/cliauth"
 	"github.com/ouracli/oura/internal/envelope"
 	"github.com/ouracli/oura/internal/output"
@@ -27,19 +28,82 @@ const methodToken = "token"
 func newAuthCmd() *cobra.Command {
 	auth := &cobra.Command{
 		Use:   "auth",
-		Short: "Manage Oura credentials (login, status, logout)",
+		Short: "Manage Oura credentials (login, begin/complete, status, logout)",
 		Long: "auth stores Oura credentials out-of-band from agent context, in the OS\n" +
 			"keyring where available or an encrypted file otherwise. `login` runs the\n" +
-			"OAuth2 browser flow; `--token-stdin` accepts a legacy bearer token.",
+			"OAuth2 browser flow; `--token-stdin` accepts a legacy bearer token.\n" +
+			"`begin` + `complete` are the paste-back flow for hosts with no usable\n" +
+			"browser or loopback (SSH sessions, containers).",
 		Annotations: map[string]string{annStdout: "json", annExitCodes: "0,3"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return envelope.New(envelope.KindUsage, "missing_subcommand",
 				"auth requires a subcommand",
-				"run 'oura auth login', 'oura auth status', or 'oura auth logout'")
+				"run 'oura auth login', 'oura auth begin', 'oura auth status', or 'oura auth logout'")
 		},
 	}
-	auth.AddCommand(newAuthLoginCmd(), newAuthStatusCmd(), newAuthLogoutCmd())
+	auth.AddCommand(newAuthLoginCmd(), newAuthBeginCmd(), newAuthCompleteCmd(), newAuthStatusCmd(), newAuthLogoutCmd())
 	return auth
+}
+
+func newAuthBeginCmd() *cobra.Command {
+	var scopes string
+	cmd := &cobra.Command{
+		Use:   "begin",
+		Short: "Start a paste-back OAuth2 login for hosts without a usable browser",
+		Long: "begin starts Oura's authorization-code flow without a local browser or\n" +
+			"loopback listener (SSH sessions, containers). It prints authorize_url to\n" +
+			"open on any device; after approving, the browser lands on redirect_uri,\n" +
+			"which fails to load (expected). Pass that full address to `oura auth\n" +
+			"complete` within 15 minutes. The app's client ID and secret come from\n" +
+			"OURA_CLIENT_ID/OURA_CLIENT_SECRET, or from an earlier login's stored\n" +
+			"credentials. The redirect URI is OURA_REDIRECT_URI, default\n" +
+			cliauth.DefaultRedirectURI + ", and must be registered on the app.",
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{annStdout: "json", annExitCodes: "0,3,4"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := authflow.Begin(cmd.Context(), authflow.CLI, authflow.ParseScopes(scopes))
+			if err != nil {
+				return err
+			}
+			output.Progressf(os.Stderr, "Open this URL on any device and approve access:")
+			output.Progressf(os.Stderr, "  %s", res.AuthorizeURL)
+			output.Progressf(os.Stderr, "Then run: oura auth complete '<the address your browser lands on>'")
+			return printResult(res)
+		},
+	}
+	cmd.Flags().StringVar(&scopes, "scopes", "", "scopes, comma or space separated; empty requests all scopes")
+	return cmd
+}
+
+func newAuthCompleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "complete <redirect-url>",
+		Short: "Finish a paste-back login from the address the browser landed on",
+		Long: "complete finishes the login started by `oura auth begin`. Pass the full\n" +
+			"address the browser landed on after approving (e.g.\n" +
+			"http://localhost:8989/callback?code=...&state=...), or - to read it from\n" +
+			"stdin. It checks the state, exchanges the one-time code, and stores the\n" +
+			"credentials like `oura auth login`.",
+		Args:        cobra.ExactArgs(1),
+		Annotations: map[string]string{annStdout: "json", annExitCodes: "0,2,3,4"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pasted := args[0]
+			if pasted == "-" {
+				line, err := readLine(os.Stdin)
+				if err != nil {
+					return envelope.New(envelope.KindUsage, "read_redirect_url", err.Error(),
+						"pass the address as an argument instead")
+				}
+				pasted = line
+			}
+			res, err := authflow.Complete(cmd.Context(), authflow.CLI, pasted)
+			if err != nil {
+				return err
+			}
+			output.Progressf(os.Stderr, "Authorized. Credentials saved to the %s.", res["backend"])
+			return printResult(res)
+		},
+	}
 }
 
 type authLoginOpts struct {
@@ -170,7 +234,7 @@ func runAuthLogin(cmd *cobra.Command, opts *authLoginOpts) error {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(opts.loginTimeout)*time.Second)
 		defer cancel()
 	}
-	creds, err := cliauth.LoginOAuth(ctx, opts.clientID, opts.clientSecret, parseScopes(opts.scopes), opts.port, openBrowser)
+	creds, err := cliauth.LoginOAuth(ctx, opts.clientID, opts.clientSecret, authflow.ParseScopes(opts.scopes), opts.port, openBrowser)
 	if err != nil {
 		return classifyLoginError(err, opts)
 	}
@@ -204,21 +268,7 @@ func runTokenStdinLogin(store cliauth.Store) error {
 }
 
 func loginResult(c cliauth.Credentials, backend string) map[string]any {
-	scopes := c.Scopes
-	if scopes == nil {
-		scopes = []string{}
-	}
-	var expiresAt any
-	if !c.Expiry.IsZero() {
-		expiresAt = c.Expiry.UTC().Format(time.RFC3339)
-	}
-	return map[string]any{
-		"stored":     true,
-		"backend":    backend,
-		"method":     string(c.Method),
-		"scopes":     scopes,
-		"expires_at": expiresAt,
-	}
+	return authflow.LoginResult(c, backend)
 }
 
 func newAuthStatusCmd() *cobra.Command {
@@ -301,15 +351,6 @@ func runAuthLogout(cmd *cobra.Command, revoke bool) error {
 		"revoked": revoked,
 		"backend": store.Backend(),
 	})
-}
-
-// parseScopes splits a comma- or whitespace-separated scope string. An empty
-// or whitespace-only input yields no scopes, which requests all scopes.
-func parseScopes(s string) []string {
-	fields := strings.FieldsFunc(s, func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n'
-	})
-	return fields
 }
 
 // readLine reads a single line from r, tolerating a missing trailing newline.
