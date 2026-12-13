@@ -1,12 +1,16 @@
 package cliauth
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/zalando/go-keyring"
 )
 
 // newTestFileStore returns a fileStore rooted at a fresh temp dir, bypassing
@@ -174,5 +178,48 @@ func TestOpenHonorsFileBackendOverride(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "credentials.enc")); err != nil {
 		t.Errorf("expected credentials.enc under %s: %v", dir, err)
+	}
+}
+
+// TestHeadlessContainerFallsBackToEncryptedFileUnderHome models `oura mcp
+// serve` inside a container: no OS keyring is reachable (no Secret Service on
+// D-Bus), no OURA_CONFIG_DIR, only HOME. The store must fall back to the
+// encrypted file under the platform config dir derived from HOME, and the
+// app credentials saved with the tokens must round-trip so refreshes keep
+// working after the OURA_CLIENT_* env vars are gone.
+func TestHeadlessContainerFallsBackToEncryptedFileUnderHome(t *testing.T) {
+	// MockInitWithError swaps go-keyring's provider for the rest of this test
+	// binary; every other test in this package bypasses the keyring anyway.
+	keyring.MockInitWithError(errors.New("The name org.freedesktop.secrets was not provided by any .service files"))
+	t.Setenv("OURA_KEYRING_BACKEND", "")
+	t.Setenv("OURA_CONFIG_DIR", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("AppData", filepath.Join(home, "AppData", "Roaming"))
+
+	dir := ConfigDir()
+	if !strings.HasPrefix(dir, home) || filepath.Base(dir) != "ouracli" {
+		t.Fatalf("ConfigDir() = %q, want an ouracli dir under HOME %q", dir, home)
+	}
+
+	store := Open(dir)
+	if store.Backend() != "encrypted-file" {
+		t.Fatalf("Backend() = %q without a keyring, want encrypted-file", store.Backend())
+	}
+	want := sampleCreds()
+	if err := store.Save(want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "credentials.enc")); err != nil {
+		t.Errorf("expected credentials.enc under %s: %v", dir, err)
+	}
+	got, err := Open(dir).Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.ClientID != want.ClientID || got.ClientSecret != want.ClientSecret {
+		t.Errorf("app credentials did not round-trip: got %q/%q, want %q/%q",
+			got.ClientID, got.ClientSecret, want.ClientID, want.ClientSecret)
 	}
 }
