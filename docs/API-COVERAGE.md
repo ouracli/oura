@@ -1,8 +1,8 @@
 # Oura API coverage
 
-Audited 2026-10-08 against [Oura’s current API documentation](https://cloud.ouraring.com/v2/docs)
-and its [OpenAPI 1.41 download](https://cloud.ouraring.com/v2/static/json/openapi-1.41.json).
-The unmodified spec is checked into `internal/ouraapi/testdata/openapi-1.41.json`.
+Audited 2026-12-24 against [Oura’s current API documentation](https://cloud.ouraring.com/v2/docs)
+and its [OpenAPI 1.44 download](https://cloud.ouraring.com/v2/static/json/openapi-1.44.json).
+The unmodified spec is checked into `internal/ouraapi/testdata/openapi-1.44.json`.
 
 ## Coverage
 
@@ -41,7 +41,20 @@ manage subscriptions to a hosted webhook receiver. The CLI is a read-only
 data client and does not host a receiver or manage webhook subscriptions.
 Coverage claims refer to user data, rather than the entire management API.
 
-## Changes since OpenAPI 1.35
+## Changes from OpenAPI 1.41 to 1.44
+
+- `daily_cardiovascular_age` documents gained `version` (`v1`, `v2` or null),
+  the algorithm that produced the value. `oura cardio-age` returns it and
+  accepts it in `--fields`.
+- Every request must now carry a `User-Agent` identifying the application;
+  Oura may reject requests without one. The CLI and MCP server send
+  `ouracli/<version> (+https://github.com/ouracli/oura)` on API, OAuth and
+  `oura doctor` requests.
+- `meal` was removed from the webhook data-type enum. It never had a data
+  route, and webhooks are out of scope here.
+- No routes or query parameters were added or removed.
+
+## Changes from OpenAPI 1.35 to 1.41
 
 - No data paths or document fields were added or removed.
 - The server URL is now correctly `https://api.ouraring.com`.
@@ -63,7 +76,7 @@ Coverage claims refer to user data, rather than the entire management API.
   sandbox data route sets in both directions, including document lookup,
   date/datetime filters, pagination, and query parameters. A new upstream
   data route fails the test until the registry is updated.
-- Existing field-contract tests pass against 1.41. Live-verified exceptions
+- Existing field-contract tests pass against 1.44. Live-verified exceptions
   remain: heart-rate and battery samples contain `producer_timestamp` rather
   than the spec’s `timestamp_unix`, and resilience ignores field projection.
   The sandbox does not implement projection or latest-sample filtering.

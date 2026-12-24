@@ -11,8 +11,8 @@ import (
 )
 
 // The fields registry is cross-checked against Oura's own OpenAPI document
-// (testdata/openapi-1.41.json, downloaded 2026-10-08 from
-// https://cloud.ouraring.com/v2/static/json/openapi-1.41.json) so it cannot
+// (testdata/openapi-1.44.json, downloaded 2026-12-24 from
+// https://cloud.ouraring.com/v2/static/json/openapi-1.44.json) so it cannot
 // silently drift from the API contract. Where the spec and the live API
 // disagree, the live shape wins and the disagreement is pinned in
 // specExceptions below so a future spec that fixes it fails this test and
@@ -133,7 +133,7 @@ type openapiSchema struct {
 
 func loadSpec(t *testing.T) *openapiDoc {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/openapi-1.41.json")
+	raw, err := os.ReadFile("testdata/openapi-1.44.json")
 	if err != nil {
 		t.Fatalf("reading spec: %v", err)
 	}

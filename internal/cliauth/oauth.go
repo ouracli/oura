@@ -22,6 +22,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/ouracli/oura/internal/useragent"
 )
 
 const (
@@ -168,6 +170,7 @@ func preflightAuthorize(ctx context.Context, authURL, clientID, redirectURI stri
 	if err != nil {
 		return err
 	}
+	useragent.Set(req)
 	resp, err := preflightHTTP.Do(req)
 	if err != nil {
 		// Preflight is advisory: on network trouble let the real flow surface
@@ -261,6 +264,7 @@ func Revoke(ctx context.Context, token string) error {
 	if err != nil {
 		return err
 	}
+	useragent.Set(req)
 	resp, err := oauthHTTP.Do(req)
 	if err != nil {
 		return err
@@ -282,6 +286,7 @@ func exchangeToken(ctx context.Context, form url.Values) (tokenResponse, error) 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
+	useragent.Set(req)
 	resp, err := oauthHTTP.Do(req)
 	if err != nil {
 		return tr, fmt.Errorf("reaching the Oura token endpoint: %w", err)

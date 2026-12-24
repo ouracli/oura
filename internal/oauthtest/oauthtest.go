@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -67,6 +68,12 @@ func (s *Server) TokenForms() []url.Values {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Oura may reject requests that do not name the application, so the fake
+	// always does.
+	if !strings.HasPrefix(r.UserAgent(), "ouracli/") {
+		http.Error(w, "missing application User-Agent, got "+r.UserAgent(), http.StatusForbidden)
+		return
+	}
 	switch {
 	case r.Host == "cloud.ouraring.com" && r.URL.Path == "/oauth/authorize":
 		if s.preflightStatus == http.StatusFound {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ouracli/oura/internal/envelope"
+	"github.com/ouracli/oura/internal/useragent"
 )
 
 // Set by -ldflags "-X main.version=..." at release time.
@@ -16,6 +17,7 @@ var (
 )
 
 func main() {
+	useragent.SetVersion(version)
 	root := newRootCmd()
 	err := root.Execute()
 	if err == nil {

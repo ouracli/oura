@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ouracli/oura/internal/envelope"
+	"github.com/ouracli/oura/internal/useragent"
 )
 
 // newTestClient builds a Client pointed at srv with the given bearer token.
@@ -319,9 +320,10 @@ func TestSandboxClientSendsDummyToken(t *testing.T) {
 	if sandboxToken == "" {
 		t.Fatal("sandboxToken must be non-empty")
 	}
-	var gotAuth string
+	var gotAuth, gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
+		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[],"next_token":null}`))
 	}))
@@ -334,6 +336,10 @@ func TestSandboxClientSendsDummyToken(t *testing.T) {
 	}
 	if gotAuth == "" || gotAuth == "Bearer " {
 		t.Errorf("Authorization header = %q, want a non-empty bearer token", gotAuth)
+	}
+	// Oura may reject requests that do not name the application.
+	if gotUA != useragent.String() {
+		t.Errorf("User-Agent = %q, want %q", gotUA, useragent.String())
 	}
 }
 

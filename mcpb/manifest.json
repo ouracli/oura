@@ -78,7 +78,7 @@
     },
     {
       "name": "oura_cardio_age",
-      "description": "Estimated vascular age and pulse-wave velocity from cardiovascular-age analysis."
+      "description": "Estimated vascular age and pulse-wave velocity from cardiovascular-age analysis, with the algorithm version (v1/v2) behind each value."
     },
     {
       "name": "oura_heartrate",
