@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ouracli/oura/internal/envelope"
+	"github.com/ouracli/oura/internal/useragent"
 )
 
 const (
@@ -74,6 +75,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, out any
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
+	useragent.Set(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {

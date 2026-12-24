@@ -23,15 +23,18 @@ An agent-first CLI for the Oura Ring API v2, in Go. Binary name: `oura`.
 - **MCP server built in.** `oura mcp serve` exposes the same operations as MCP
   tools over stdio via the official Go SDK.
 
-## Oura API v2 facts (OpenAPI 1.41 audit: 2026-10-08)
+## Oura API v2 facts (OpenAPI 1.44 audit: 2026-12-24)
 
 - Base URL: `https://api.ouraring.com/v2`. OpenAPI spec:
-  https://cloud.ouraring.com/v2/static/json/openapi-1.41.json. Its `servers`
+  https://cloud.ouraring.com/v2/static/json/openapi-1.44.json. Its `servers`
   field now correctly points to api.ouraring.com. See [API coverage](API-COVERAGE.md).
 - Auth: `Authorization: Bearer <token>`. **Personal Access Tokens were
   deprecated December 2025 and can no longer be created** — OAuth2
   authorization-code is the only supported flow. We still accept raw tokens
   via `OURA_TOKEN` / `auth login --token-stdin` for legacy tokens.
+- **Every request must send a `User-Agent` naming the application** (OpenAPI
+  1.44); Oura may reject requests without one. `internal/useragent` sets
+  `ouracli/<version>` on API, OAuth and doctor requests alike.
 - OAuth2 quirks ("the strange auth"):
   - Authorize: `https://cloud.ouraring.com/oauth/authorize` (cloud host);
     token exchange: `https://api.ouraring.com/oauth/token` (api host).

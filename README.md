@@ -184,8 +184,8 @@ carrying its own `hint`.
 
 ## API coverage
 
-Audited against [OpenAPI 1.41](https://cloud.ouraring.com/v2/static/json/openapi-1.41.json)
-on 2026-10-08: all 19 Oura v2 data types and all 16 individual-document routes
+Audited against [OpenAPI 1.44](https://cloud.ouraring.com/v2/static/json/openapi-1.44.json)
+on 2026-12-24: all 19 Oura v2 data types and all 16 individual-document routes
 are implemented in the CLI. MCP exposes the same 19 data types. Webhook
 subscription management is outside this read-only client’s scope. See
 [the coverage audit](docs/API-COVERAGE.md) for the route list and live-test limits.
@@ -214,7 +214,7 @@ full, current list — the table below is illustrative, not exhaustive.
 | `oura stress` | `daily_stress` | high-stress/recovery time |
 | `oura resilience` | `daily_resilience` | resilience level + contributors |
 | `oura spo2` | `daily_spo2` | blood-oxygen % during sleep |
-| `oura cardio-age` | `daily_cardiovascular_age` | estimated vascular age |
+| `oura cardio-age` | `daily_cardiovascular_age` | estimated vascular age, pulse-wave velocity, algorithm version |
 | `oura vo2max` | `vO2_max` | estimated VO2 max |
 | `oura heartrate` | `heartrate` | time-series bpm (datetime range) |
 | `oura battery` | `ring_battery_level` | time-series battery % (datetime range) |

@@ -22,17 +22,32 @@ jobs:
       # token minted from the org's releaser GitHub App (no PATs).
       - name: Mint tap-push token
         id: tap-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASER_APP_ID }}
           private-key: ${{ secrets.RELEASER_APP_PRIVATE_KEY }}
           owner: ouracli
           repositories: homebrew-oura
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: "v2.20.0"
-          args: release --clean
+      # Installed directly rather than through goreleaser-action, which can pin
+      # only a version tag: the binary that builds and publishes every release
+      # is checked against a fixed sha256. Update the two values together.
+      - name: Install GoReleaser
         env:
+          GORELEASER_VERSION: v2.20.7
+          GORELEASER_SHA256: 64e922d54505a8ac65e01b8d494833092c28310c49f4601a41a9d5bc7cda8553
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/goreleaser.tar.gz"
+          curl --fail --location --silent --show-error --output "$archive" \
+            "https://github.com/goreleaser/goreleaser/releases/download/${GORELEASER_VERSION}/goreleaser_Linux_x86_64.tar.gz"
+          echo "${GORELEASER_SHA256}  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/goreleaser"
+          tar xzf "$archive" -C "$RUNNER_TEMP/goreleaser" goreleaser
+          echo "$RUNNER_TEMP/goreleaser" >> "$GITHUB_PATH"
+      - name: Release
+        run: goreleaser release --clean
+        env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.tap-token.outputs.token }}
 

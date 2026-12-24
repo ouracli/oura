@@ -14,6 +14,7 @@ import (
 
 	"github.com/ouracli/oura/internal/cliauth"
 	"github.com/ouracli/oura/internal/ouraapi"
+	"github.com/ouracli/oura/internal/useragent"
 )
 
 // doctorCheck is one onboarding diagnostic. Doctor always exits 0 and reports
@@ -207,6 +208,7 @@ func authedGet(ctx context.Context, url, token string) (int, []byte, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/json")
+	useragent.Set(req)
 	client := &http.Client{Timeout: time.Duration(globals.timeout) * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -129,9 +129,9 @@ var Endpoints = []Endpoint{
 	},
 	{
 		CLI: "cardio-age", MCPTool: "oura_cardio_age", Path: "/usercollection/daily_cardiovascular_age",
-		Short: "Estimated vascular age and pulse-wave velocity from cardiovascular-age analysis.",
+		Short: "Estimated vascular age and pulse-wave velocity from cardiovascular-age analysis, with the algorithm version (v1/v2) behind each value.",
 		Style: StyleDateRange, HasDocID: true, HasFields: true, Sandbox: true,
-		Fields: []string{"day", "id", "pulse_wave_velocity", "vascular_age"},
+		Fields: []string{"day", "id", "pulse_wave_velocity", "vascular_age", "version"},
 	},
 	{
 		CLI: "vo2max", MCPTool: "oura_vo2max", Path: "/usercollection/vO2_max",
